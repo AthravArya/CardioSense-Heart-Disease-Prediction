@@ -7,12 +7,13 @@ CardioSense is an academic heart-disease classification demo using the Cleveland
 From the project directory in PowerShell:
 
 ```powershell
-py -m venv .venv
+py -3.10 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe src\train_ann.py
 .\.venv\Scripts\python.exe src\app.py
 ```
 
+Python 3.10 is required for the TensorFlow runtime used on native Windows.
 Open <http://127.0.0.1:8000>. Train the model before starting the local web app. The trainer saves the Keras model, preprocessing transformer, and held-out evaluation metrics under `artifacts\`.
 
 If you open the page with VS Code Live Server, start `src\app.py` in a separate terminal first. The page sends API requests to the Python service on port 8000; localhost Live Server origins are supported.
