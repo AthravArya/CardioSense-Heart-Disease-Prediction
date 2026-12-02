@@ -1,443 +1,199 @@
 import csv
-import math
-import random
+import joblib
 import json
-import os
+import numpy as np
+from sklearn.compose import ColumnTransformer
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    confusion_matrix,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import MinMaxScaler, OneHotEncoder
+
+from config import (
+    ARTIFACT_DIR,
+    CATEGORICAL_COLUMNS,
+    DATA_PATH,
+    METRICS_PATH,
+    MODEL_PATH,
+    NUMERIC_COLUMNS,
+    PREPROCESSOR_PATH,
+    RANDOM_SEED,
+    TARGET_COLUMN,
+)
 
 
-DATA_PATH = "../data/heart.csv"
-MODEL_PATH = "model.json"
+def load_data(path) -> tuple[np.ndarray, np.ndarray]:
+    if not path.exists():
+        raise FileNotFoundError(f"Dataset not found at: {path}")
 
+    feature_cols = NUMERIC_COLUMNS + CATEGORICAL_COLUMNS
+    X_rows, y_rows = [], []
 
-NUMERIC_COLUMNS = [
-    "age",
-    "trestbps",
-    "chol",
-    "thalach",
-    "oldpeak"
-]
-
-CATEGORICAL_COLUMNS = {
-    "sex": [0, 1],
-    "cp": [0, 1, 2, 3],
-    "fbs": [0, 1],
-    "restecg": [0, 1, 2],
-    "exang": [0, 1],
-    "slope": [0, 1, 2],
-    "ca": [0, 1, 2, 3],
-    "thal": [0, 1, 2]
-}
-
-
-class NeuralNetwork:
-    def __init__(self, input_size, hidden_size_1, hidden_size_2, output_size):
-        self.input_size = input_size
-        self.hidden_size_1 = hidden_size_1
-        self.hidden_size_2 = hidden_size_2
-        self.output_size = output_size
-
-        self.w1 = self.create_matrix(hidden_size_1, input_size)
-        self.b1 = self.create_vector(hidden_size_1)
-
-        self.w2 = self.create_matrix(hidden_size_2, hidden_size_1)
-        self.b2 = self.create_vector(hidden_size_2)
-
-        self.w3 = self.create_matrix(output_size, hidden_size_2)
-        self.b3 = self.create_vector(output_size)
-
-    def create_matrix(self, rows, cols):
-        matrix = []
-        limit = math.sqrt(6 / (rows + cols))
-
-        for _ in range(rows):
-            row = []
-            for _ in range(cols):
-                row.append(random.uniform(-limit, limit))
-            matrix.append(row)
-
-        return matrix
-
-    def create_vector(self, size):
-        return [0.0 for _ in range(size)]
-
-    def sigmoid(self, x):
-        if x < -500:
-            return 0.0
-        if x > 500:
-            return 1.0
-        return 1 / (1 + math.exp(-x))
-
-    def sigmoid_derivative(self, activated_value):
-        return activated_value * (1 - activated_value)
-
-    def relu(self, x):
-        return max(0.0, x)
-
-    def relu_derivative(self, x):
-        return 1.0 if x > 0 else 0.0
-
-    def dot(self, weights, inputs, bias):
-        total = bias
-        for i in range(len(inputs)):
-            total += weights[i] * inputs[i]
-        return total
-
-    def forward(self, x):
-        z1 = []
-        a1 = []
-
-        for i in range(self.hidden_size_1):
-            value = self.dot(self.w1[i], x, self.b1[i])
-            z1.append(value)
-            a1.append(self.relu(value))
-
-        z2 = []
-        a2 = []
-
-        for i in range(self.hidden_size_2):
-            value = self.dot(self.w2[i], a1, self.b2[i])
-            z2.append(value)
-            a2.append(self.relu(value))
-
-        z3 = []
-        a3 = []
-
-        for i in range(self.output_size):
-            value = self.dot(self.w3[i], a2, self.b3[i])
-            z3.append(value)
-            a3.append(self.sigmoid(value))
-
-        cache = {
-            "x": x,
-            "z1": z1,
-            "a1": a1,
-            "z2": z2,
-            "a2": a2,
-            "z3": z3,
-            "a3": a3
-        }
-
-        return a3, cache
-
-    def train_one_sample(self, x, y, learning_rate):
-        prediction, cache = self.forward(x)
-
-        dz3 = []
-        for i in range(self.output_size):
-            error = prediction[i] - y[i]
-            dz3.append(error)
-
-        dw3 = []
-        db3 = dz3[:]
-
-        for i in range(self.output_size):
-            row = []
-            for j in range(self.hidden_size_2):
-                row.append(dz3[i] * cache["a2"][j])
-            dw3.append(row)
-
-        da2 = []
-        for j in range(self.hidden_size_2):
-            total = 0.0
-            for i in range(self.output_size):
-                total += self.w3[i][j] * dz3[i]
-            da2.append(total)
-
-        dz2 = []
-        for i in range(self.hidden_size_2):
-            dz2.append(da2[i] * self.relu_derivative(cache["z2"][i]))
-
-        dw2 = []
-        db2 = dz2[:]
-
-        for i in range(self.hidden_size_2):
-            row = []
-            for j in range(self.hidden_size_1):
-                row.append(dz2[i] * cache["a1"][j])
-            dw2.append(row)
-
-        da1 = []
-        for j in range(self.hidden_size_1):
-            total = 0.0
-            for i in range(self.hidden_size_2):
-                total += self.w2[i][j] * dz2[i]
-            da1.append(total)
-
-        dz1 = []
-        for i in range(self.hidden_size_1):
-            dz1.append(da1[i] * self.relu_derivative(cache["z1"][i]))
-
-        dw1 = []
-        db1 = dz1[:]
-
-        for i in range(self.hidden_size_1):
-            row = []
-            for j in range(self.input_size):
-                row.append(dz1[i] * x[j])
-            dw1.append(row)
-
-        for i in range(self.output_size):
-            for j in range(self.hidden_size_2):
-                self.w3[i][j] -= learning_rate * dw3[i][j]
-            self.b3[i] -= learning_rate * db3[i]
-
-        for i in range(self.hidden_size_2):
-            for j in range(self.hidden_size_1):
-                self.w2[i][j] -= learning_rate * dw2[i][j]
-            self.b2[i] -= learning_rate * db2[i]
-
-        for i in range(self.hidden_size_1):
-            for j in range(self.input_size):
-                self.w1[i][j] -= learning_rate * dw1[i][j]
-            self.b1[i] -= learning_rate * db1[i]
-
-        loss = self.binary_cross_entropy(prediction[0], y[0])
-        return loss
-
-    def binary_cross_entropy(self, prediction, actual):
-        epsilon = 1e-12
-        prediction = max(min(prediction, 1 - epsilon), epsilon)
-        return -(actual * math.log(prediction) + (1 - actual) * math.log(1 - prediction))
-
-    def predict_probability(self, x):
-        output, _ = self.forward(x)
-        return output[0]
-
-    def predict_class(self, x):
-        probability = self.predict_probability(x)
-        return 1 if probability >= 0.5 else 0
-
-    def save(self, path, preprocessing_data):
-        model_data = {
-            "input_size": self.input_size,
-            "hidden_size_1": self.hidden_size_1,
-            "hidden_size_2": self.hidden_size_2,
-            "output_size": self.output_size,
-            "w1": self.w1,
-            "b1": self.b1,
-            "w2": self.w2,
-            "b2": self.b2,
-            "w3": self.w3,
-            "b3": self.b3,
-            "preprocessing": preprocessing_data
-        }
-
-        with open(path, "w") as file:
-            json.dump(model_data, file, indent=4)
-
-
-def read_csv(path):
-    rows = []
-
-    with open(path, "r") as file:
-        reader = csv.DictReader(file)
-
+    with open(path, "r", newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        reader.fieldnames = [name.strip() for name in reader.fieldnames]
         for row in reader:
-            cleaned = {}
-            for key, value in row.items():
-                cleaned[key.strip()] = value.strip()
-            rows.append(cleaned)
+            X_rows.append([float(row[col].strip()) for col in feature_cols])
+            y_rows.append(int(float(row[TARGET_COLUMN].strip())))
 
-    return rows
+    return np.array(X_rows, dtype=np.float64), np.array(y_rows, dtype=np.int32)
 
 
-def train_test_split(data, test_ratio=0.2):
-    shuffled = data[:]
-    random.shuffle(shuffled)
-
-    test_size = int(len(shuffled) * test_ratio)
-
-    test_data = shuffled[:test_size]
-    train_data = shuffled[test_size:]
-
-    return train_data, test_data
-
-
-def calculate_min_max(data):
-    stats = {}
-
-    for column in NUMERIC_COLUMNS:
-        values = [float(row[column]) for row in data]
-        stats[column] = {
-            "min": min(values),
-            "max": max(values)
-        }
-
-    return stats
-
-
-def normalize_value(value, min_value, max_value):
-    value = float(value)
-
-    if max_value == min_value:
-        return 0.0
-
-    return (value - min_value) / (max_value - min_value)
-
-
-def one_hot_encode(value, possible_values):
-    value = int(float(value))
-    encoded = []
-
-    for possible in possible_values:
-        encoded.append(1.0 if value == possible else 0.0)
-
-    return encoded
-
-
-def row_to_features(row, stats):
-    features = []
-
-    for column in NUMERIC_COLUMNS:
-        value = normalize_value(
-            row[column],
-            stats[column]["min"],
-            stats[column]["max"]
-        )
-        features.append(value)
-
-    for column, possible_values in CATEGORICAL_COLUMNS.items():
-        encoded = one_hot_encode(row[column], possible_values)
-        features.extend(encoded)
-
-    return features
-
-
-def prepare_dataset(rows, stats):
-    x_data = []
-    y_data = []
-
-    for row in rows:
-        features = row_to_features(row, stats)
-        target = float(row["target"])
-
-        x_data.append(features)
-        y_data.append([target])
-
-    return x_data, y_data
-
-
-def accuracy(model, x_data, y_data):
-    correct = 0
-
-    for x, y in zip(x_data, y_data):
-        prediction = model.predict_class(x)
-        actual = int(y[0])
-
-        if prediction == actual:
-            correct += 1
-
-    return correct / len(x_data)
-
-
-def confusion_matrix(model, x_data, y_data):
-    tp = 0
-    tn = 0
-    fp = 0
-    fn = 0
-
-    for x, y in zip(x_data, y_data):
-        prediction = model.predict_class(x)
-        actual = int(y[0])
-
-        if prediction == 1 and actual == 1:
-            tp += 1
-        elif prediction == 0 and actual == 0:
-            tn += 1
-        elif prediction == 1 and actual == 0:
-            fp += 1
-        elif prediction == 0 and actual == 1:
-            fn += 1
-
-    return {
-        "TP": tp,
-        "TN": tn,
-        "FP": fp,
-        "FN": fn
-    }
-
-
-def main():
-    random.seed(42)
-
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    data_path = os.path.join(base_dir, DATA_PATH)
-    model_path = os.path.join(base_dir, MODEL_PATH)
-
-    rows = read_csv(data_path)
-
-    if len(rows) == 0:
-        print("Dataset is empty.")
-        return
-
-    train_rows, test_rows = train_test_split(rows, test_ratio=0.2)
-
-    stats = calculate_min_max(train_rows)
-
-    x_train, y_train = prepare_dataset(train_rows, stats)
-    x_test, y_test = prepare_dataset(test_rows, stats)
-
-    input_size = len(x_train[0])
-
-    model = NeuralNetwork(
-        input_size=input_size,
-        hidden_size_1=16,
-        hidden_size_2=8,
-        output_size=1
+def build_preprocessor() -> ColumnTransformer:
+    num_indices = list(range(len(NUMERIC_COLUMNS)))
+    cat_indices = list(
+        range(len(NUMERIC_COLUMNS), len(NUMERIC_COLUMNS) + len(CATEGORICAL_COLUMNS))
     )
 
-    epochs = 1000
-    learning_rate = 0.03
+    preprocessor = ColumnTransformer(
+        transformers=[
+            ("num", MinMaxScaler(), num_indices),
+            (
+                "cat",
+                OneHotEncoder(handle_unknown="ignore", sparse_output=False),
+                cat_indices,
+            ),
+        ],
+        remainder="drop",
+    )
 
-    for epoch in range(1, epochs + 1):
-        total_loss = 0.0
+    return preprocessor
 
-        combined = list(zip(x_train, y_train))
-        random.shuffle(combined)
 
-        for x, y in combined:
-            loss = model.train_one_sample(x, y, learning_rate)
-            total_loss += loss
+def build_model(input_size: int, tf):
+    regularizer = tf.keras.regularizers.l2(1e-4)
+    return tf.keras.Sequential(
+        [
+            tf.keras.layers.Input(shape=(input_size,)),
+            tf.keras.layers.Dense(64, use_bias=False, kernel_regularizer=regularizer),
+            tf.keras.layers.BatchNormalization(),
+            tf.keras.layers.Activation("relu"),
+            tf.keras.layers.Dropout(0.3),
+            tf.keras.layers.Dense(32, use_bias=False, kernel_regularizer=regularizer),
+            tf.keras.layers.BatchNormalization(),
+            tf.keras.layers.Activation("relu"),
+            tf.keras.layers.Dropout(0.2),
+            tf.keras.layers.Dense(
+                16, activation="relu", kernel_regularizer=regularizer
+            ),
+            tf.keras.layers.Dense(1, activation="sigmoid"),
+        ]
+    )
 
-        avg_loss = total_loss / len(x_train)
 
-        if epoch % 50 == 0:
-            train_accuracy = accuracy(model, x_train, y_train)
-            test_accuracy = accuracy(model, x_test, y_test)
+def main() -> None:
+    try:
+        import tensorflow as tf
+    except ImportError:
+        raise SystemExit(
+            "TensorFlow is required, but its native runtime could not load. "
+            "Windows Application Control may be blocking a TensorFlow DLL. "
+            "Ask your administrator to allow the runtime or use an approved "
+            "environment where TensorFlow is available."
+        ) from None
 
-            print(
-                "Epoch:",
-                epoch,
-                "| Loss:",
-                round(avg_loss, 4),
-                "| Train Accuracy:",
-                round(train_accuracy * 100, 2),
-                "%",
-                "| Test Accuracy:",
-                round(test_accuracy * 100, 2),
-                "%"
-            )
+    np.random.seed(RANDOM_SEED)
+    tf.keras.utils.set_random_seed(RANDOM_SEED)
 
-    final_train_accuracy = accuracy(model, x_train, y_train)
-    final_test_accuracy = accuracy(model, x_test, y_test)
-    matrix = confusion_matrix(model, x_test, y_test)
+    X, y = load_data(DATA_PATH)
 
-    print()
-    print("Final Training Accuracy:", round(final_train_accuracy * 100, 2), "%")
-    print("Final Testing Accuracy:", round(final_test_accuracy * 100, 2), "%")
-    print("Confusion Matrix:")
-    print(matrix)
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=RANDOM_SEED, stratify=y
+    )
+    X_fit, X_val, y_fit, y_val = train_test_split(
+        X_train,
+        y_train,
+        test_size=0.15,
+        random_state=RANDOM_SEED,
+        stratify=y_train,
+    )
 
-    preprocessing_data = {
-        "numeric_columns": NUMERIC_COLUMNS,
-        "categorical_columns": CATEGORICAL_COLUMNS,
-        "stats": stats
+    preprocessor = build_preprocessor()
+    X_fit_processed = preprocessor.fit_transform(X_fit)
+    X_val_processed = preprocessor.transform(X_val)
+    X_test_processed = preprocessor.transform(X_test)
+
+    model = build_model(X_fit_processed.shape[1], tf)
+    model.compile(
+        optimizer=tf.keras.optimizers.Adam(learning_rate=0.001),
+        loss="binary_crossentropy",
+        metrics=[
+            "accuracy",
+            tf.keras.metrics.AUC(name="auc"),
+            tf.keras.metrics.Precision(name="precision"),
+            tf.keras.metrics.Recall(name="recall"),
+        ],
+    )
+    early_stopping = tf.keras.callbacks.EarlyStopping(
+        monitor="val_auc",
+        mode="max",
+        patience=35,
+        min_delta=0.001,
+        restore_best_weights=True,
+    )
+    reduce_learning_rate = tf.keras.callbacks.ReduceLROnPlateau(
+        monitor="val_loss",
+        factor=0.5,
+        patience=12,
+        min_lr=1e-5,
+    )
+    history = model.fit(
+        X_fit_processed,
+        y_fit,
+        validation_data=(X_val_processed, y_val),
+        epochs=500,
+        batch_size=32,
+        callbacks=[early_stopping, reduce_learning_rate],
+        verbose=0,
+    )
+    test_probs = model.predict(X_test_processed, verbose=0).ravel()
+    best_val_auc = max(history.history["val_auc"])
+
+    test_preds = (test_probs >= 0.5).astype(int)
+    metrics = {
+        "backend": "tensorflow",
+        "backend_label": "TensorFlow / Keras",
+        "loss_label": "Binary cross-entropy",
+        "accuracy": float(accuracy_score(y_test, test_preds)),
+        "precision": float(precision_score(y_test, test_preds, zero_division=0)),
+        "recall": float(recall_score(y_test, test_preds, zero_division=0)),
+        "f1": float(f1_score(y_test, test_preds, zero_division=0)),
+        "roc_auc": float(roc_auc_score(y_test, test_probs)),
+        "confusion_matrix": confusion_matrix(y_test, test_preds).tolist(),
+        "test_samples": int(len(y_test)),
+        "input_features": int(X_fit_processed.shape[1]),
+        "validation_samples": int(len(y_val)),
+        "epochs_trained": len(history.history["loss"]),
+        "best_validation_auc": float(best_val_auc),
+        "threshold": 0.5,
     }
 
-    model.save(model_path, preprocessing_data)
+    print(f"Test Accuracy : {metrics['accuracy'] * 100:.2f}%")
+    print(f"Test ROC AUC  : {metrics['roc_auc']:.4f}")
+    print(f"Test Precision: {metrics['precision']:.4f}")
+    print(f"Test Recall   : {metrics['recall']:.4f}")
+    print(f"Test F1       : {metrics['f1']:.4f}")
+    print(f"Best Val AUC  : {metrics['best_validation_auc']:.4f}")
+    print(f"Epochs Trained: {metrics['epochs_trained']}")
+    print("\nConfusion Matrix:")
+    print(metrics["confusion_matrix"])
+    print("\nClassification Report:")
+    print(classification_report(y_test, test_preds, target_names=["Low Risk (0)", "High Risk (1)"]))
 
-    print()
-    print("Model saved at:", model_path)
+    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+    joblib.dump(preprocessor, PREPROCESSOR_PATH)
+    model.save(MODEL_PATH)
+    print(f"Saved Keras model to: {MODEL_PATH}")
+    with open(METRICS_PATH, "w", encoding="utf-8") as metrics_file:
+        json.dump(metrics, metrics_file, indent=2)
+    print(f"Saved preprocessor to: {PREPROCESSOR_PATH}")
+    print(f"Saved evaluation metrics to: {METRICS_PATH}")
 
 
 if __name__ == "__main__":
